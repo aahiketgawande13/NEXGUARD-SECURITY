@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block title %}AI Security Assistant{% endblock %}{% block content %}
+<header class="pagehead"><div><div class="eyebrow">AI SECURITY ASSISTANT · REPORT #{{scan.id}}</div><h1>Security <em>explained.</em></h1><p class="targetline">{{scan.target}}</p></div><a class="btn ghost" href="/report/{{scan.id}}">Back to report</a></header>
+<section class="panel assistant-answer"><div class="eyebrow">DEFENSIVE ANALYSIS</div><div class="assistant-text">{{answer}}</div><p class="hint">AI-generated guidance may be incomplete or incorrect. Validate all findings and changes with a qualified security reviewer.</p></section>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}CVE Intelligence Database{% endblock %}
+{% block content %}
+<header class="pagehead simple-head">
+  <div><div class="eyebrow">VULNERABILITY INTELLIGENCE</div><h1>NVD <em>CVE Database.</em></h1>
+  <p>Automatically updated vulnerability records from the National Vulnerability Database.</p></div>
+  <span class="statuspill"><i></i> {{state.status|upper}}</span>
+</header>
+<section class="statgrid">
+  <div class="statcard"><small>LOCAL CVE RECORDS</small><b>{{"{:,}".format(total)}}</b><span>Unique CVE identifiers</span></div>
+  <div class="statcard"><small>LAST SUCCESSFUL SYNC</small><b style="font-size:18px">{{state.last_success[:16].replace('T',' ') if state.last_success else 'Not yet'}}</b><span>UTC</span></div>
+  <div class="statcard"><small>SYNC SCHEDULE</small><b style="font-size:18px">Every 24 hours</b><span>Automatic while service is online</span></div>
+</section>
+<section class="panel">
+  <div class="paneltitle"><div><div class="eyebrow">DATABASE STATUS</div><h2>Automatic NVD synchronization</h2></div></div>
+  <p>{{state.message or 'Waiting for the first synchronization.'}}</p>
+  <p class="hint">First run imports recent CVE updates from the last 120 days. Later runs fetch changed records incrementally. Existing CVE IDs are updated instead of duplicated.</p>
+  {% if not api_key_ready %}<p class="hint">NVD_API_KEY is not configured. Sync still works without a key, but NVD may apply stricter request limits. Add an API key in Render Environment for smoother updates.</p>{% else %}<p class="hint">NVD API key detected in server configuration.</p>{% endif %}
+  <form method="post" action="/vulnerabilities/sync"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="btn">Sync now ↻</button></form>
+  <p class="hint">Next scheduled check: {{state.next_sync or 'After initial sync'}} (UTC)</p>
+</section>
+<section class="panel">
+  <div class="eyebrow">SEVERITY BREAKDOWN</div><h2>Stored CVE records</h2>
+  <div class="statgrid">
+    {% for sev in ['CRITICAL','HIGH','MEDIUM','LOW','UNKNOWN'] %}
+    <div class="statcard"><small>{{sev}}</small><b>{{counts.get(sev,0)}}</b></div>
+    {% endfor %}
+  </div>
+</section>
+<section class="panel history">
+  <div class="paneltitle"><div><div class="eyebrow">LATEST RECORDS</div><h2>Recently updated CVEs</h2></div></div>
+  {% if recent %}<div class="tablewrap"><table><tr><th>CVE ID</th><th>SEVERITY</th><th>CVSS</th><th>LAST MODIFIED</th><th>DESCRIPTION</th></tr>
+  {% for r in recent %}<tr><td><b>{{r.cve_id}}</b></td><td>{{r.severity}}</td><td>{{r.cvss_score if r.cvss_score is not none else '—'}}</td><td>{{r.last_modified[:10] if r.last_modified else '—'}}</td><td>{{r.description[:180]}}{{'…' if r.description|length>180 else ''}}</td></tr>{% endfor %}</table></div>
+  {% else %}<p class="empty">No CVE records yet. The automatic first synchronization will populate this list.</p>{% endif %}
+</section>
+<p class="hint">Important: this is a vulnerability intelligence database. A CVE record is not proof that your scanned website is affected. Reliable matching requires exact product and version identification plus the CVE's affected-version ranges.</p>
+{% endblock %}

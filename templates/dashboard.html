@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<header class="pagehead simple-head">
+  <div><div class="eyebrow">YOUR SECURITY WORKSPACE</div><h1>Welcome to <em>NEXGUARD.</em></h1><p>Check your website security in a few simple steps.</p></div>
+  <span class="statuspill"><i></i> READY TO SCAN</span>
+</header>
+<section class="statgrid">
+  <div class="statcard"><small>YOUR SCANS</small><b>{{stats.total}}</b><span>Total assessments</span></div>
+  <div class="statcard"><small>AVERAGE SCORE</small><b>{{'%.0f'|format(stats.avg_score)}}</b><span>Out of 100</span></div>
+  <div class="statcard"><small>PAGES CHECKED</small><b>{{stats.pages}}</b><span>Across your scans</span></div>
+</section>
+<section class="panel easy-scan-panel">
+  <div class="eyebrow">NEW SECURITY SCAN</div>
+  <h2>Which website would you like to check?</h2>
+  <p class="easy-intro">Enter your website address. NEXGUARD will run its standard, non-destructive security checks and prepare a report.</p>
+  <form method="post" action="/scan" class="easy-scan-form">
+    <input type="hidden" name="csrf_token" value="{{csrf_token}}">
+    <input type="hidden" name="canary_enabled" value="yes">
+    <label for="target">Website address</label>
+    <input id="target" name="target" type="url" placeholder="https://example.com" required autocomplete="url">
+    <p class="hint">Enter the full website address, including https://. Standard scan is limited to the same website host.</p>
+    <label class="option consent-option"><input type="checkbox" name="authorized" value="yes" required><span>I own this website or have permission from its owner to scan it.</span></label>
+
+    <details class="advanced-box">
+      <summary><span><b>Advanced settings</b><small>Optional tools and specialist access checks</small></span><span class="advanced-plus">+</span></summary>
+      <div class="advanced-content">
+        <p class="hint">You can skip this section. The standard scan works without changing anything here.</p>
+        <div class="advanced-group">
+          <h3>Extra security intelligence</h3>
+          <label class="option"><input type="checkbox" name="osv_enabled" value="yes"><span>Check known dependency advisories (OSV and NVD candidates).</span></label>
+        </div>
+        <div class="advanced-group">
+          <h3>Optional security tools</h3>
+          <label class="option"><input type="checkbox" name="zap_enabled" value="yes"><span>OWASP ZAP baseline scan <small>Requires ZAP to be installed.</small></span></label>
+          <label class="option"><input type="checkbox" name="nuclei_enabled" value="yes"><span>Nuclei safe templates <small>Requires Nuclei and its templates.</small></span></label>
+          <label class="option"><input type="checkbox" name="nmap_enabled" value="yes"><span>Nmap network / port scan <small>Requires Nmap and separate network permission.</small></span></label>
+          <label class="option nested-option"><input type="checkbox" name="network_authorized" value="yes"><span>I also have permission to scan this host's network ports.</span></label>
+          <label class="option nested-option"><input type="checkbox" name="nmap_full_enabled" value="yes"><span>Scan all TCP ports (1–65535) instead of the default top 20.</span></label>
+        </div>
+        <details class="access-details">
+          <summary>Read-only access-control tests <span class="hint">For experienced users</span></summary>
+          <p class="hint">Only use disposable test-account sessions. Never paste a real administrator or production session. Cookies are used for this scan and should be treated as passwords.</p>
+          <label>Restricted/admin-only page URL</label><input name="privileged_url" type="url" placeholder="https://example.com/admin/reports" autocomplete="off">
+          <label>Low-privilege test account cookie</label><input name="low_priv_cookie" type="password" placeholder="session=..." autocomplete="off">
+          <label>High-privilege test account cookie (optional)</label><input name="high_priv_cookie" type="password" placeholder="session=..." autocomplete="off">
+          <label class="option"><input type="checkbox" name="access_test_authorized" value="yes"><span>I authorize a read-only GET check using my disposable low-privilege test account.</span></label>
+          <label>Test object URL for IDOR/BOLA check</label><input name="idor_test_url" type="url" placeholder="https://example.com/api/test-items/123" autocomplete="off">
+          <label>Low-privilege object test cookie (optional)</label><input name="idor_test_cookie" type="password" placeholder="session=..." autocomplete="off">
+          <label>Object-owner test cookie (optional)</label><input name="idor_owner_cookie" type="password" placeholder="session=..." autocomplete="off">
+          <label class="option"><input type="checkbox" name="idor_test_authorized" value="yes"><span>I confirm this is a test object belonging to another test identity and authorize a read-only check.</span></label>
+        </details>
+      </div>
+    </details>
+    <button class="btn wide easy-start">Start security scan <b>→</b></button>
+    <p class="scan-reassurance"><span>✓</span> Safe standard checks · No exploit payloads · You can review the report after scanning</p>
+  </form>
+</section>
+<section class="panel history"><div class="paneltitle"><div><div class="eyebrow">SCAN ACTIVITY</div><h2>Recent scan activity</h2></div><a href="/schedules">Manage schedules →</a></div>
+{% if jobs %}<div class="joblist">{% for job in jobs %}<a class="jobrow" href="/scan/{{job.id}}/progress"><span><b>{{job.target}}</b><small>{{job.stage}} · {{job.status}}</small></span><span class="jobmini"><i style="width:{{job.progress}}%"></i></span><strong>{{job.progress}}%</strong></a>{% endfor %}</div>{% else %}<p class="empty">Your scan progress and scheduled activity will appear here.</p>{% endif %}</section>
+<section class="panel history">
+  <div class="paneltitle"><div><div class="eyebrow">YOUR WORKSPACE</div><h2>Recent scans</h2></div><a href="/history">View all →</a></div>
+  {% if scans %}<div class="tablewrap"><table><tr><th>WEBSITE</th><th>DATE</th><th>PAGES</th><th>SCORE</th><th>GRADE</th><th></th></tr>{% for s in scans %}<tr><td class="targetcell">{{s.target}}</td><td>{{s.created[:16].replace('T',' ')}}</td><td>{{s.pages}}</td><td>{{s.score}}/100</td><td><b class="grade">{{s.grade}}</b></td><td><a href="/report/{{s.id}}">View report ↗</a></td></tr>{% endfor %}</table></div>{% else %}<p class="empty">You haven't scanned a website yet. Enter your website address above to get started.</p>{% endif %}
+</section>
+{% endblock %}
