@@ -5,7 +5,7 @@ This fresh-deployment edition keeps the public product name and version **NEXGUA
 ## Storage model
 
 - Firestore is the durable source of truth.
-- Collections: `users`, `scans`, `scan_jobs`, `finding_reviews`, `user_settings`, `scan_schedules`, `cve_records`, `cve_sync_state`.
+- Collections: `users`, `scans`, `scan_jobs`, `finding_reviews`, `user_settings`, `scan_schedules` in Firestore; `cve_records` and `cve_sync_state` in Supabase PostgreSQL.
 - The existing Flask SQL query layer is preserved through a process-local SQLite `:memory:` cache. Every committed row change is mirrored to Firestore; startup hydrates the cache from Firestore.
 - No SQLite file or Render persistent disk is required.
 - Configure one Render instance and exactly one Gunicorn worker. The cache is process-local and this release is not designed for multi-worker or multi-instance concurrency.
@@ -63,3 +63,10 @@ Use the included `render.yaml` Blueprint. It provisions a Free web service witho
 - Static assets receive a one-day browser cache policy; HTML/authenticated responses remain `no-store`.
 - Added an SVG favicon to avoid the previous `/favicon.ico` missing-resource request when the browser uses the declared SVG icon.
 - This reduces perceived homepage wait during cold starts; it does not remove Render Free sleep/wake delays or speed up a slow client network.
+
+
+## CVE storage separation
+- CVE records and sync state now use Supabase PostgreSQL via `SUPABASE_DB_URL`.
+- Firestore hydration and write mirroring now exclude both CVE collections.
+- Existing Firestore CVE documents are not deleted or automatically migrated.
+- Configure `SUPABASE_DB_URL` in Render before using CVE sync. The first NVD sync seeds the latest 120 days.

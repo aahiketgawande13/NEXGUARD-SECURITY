@@ -15,7 +15,7 @@ import requests
 from scanner import scan_site, normalize_target, ScanError
 from integrations import tool_status
 from cve_sync import init_cve_tables, sync_nvd
-from supabase_cve import summary as cve_summary, get_state as get_cve_state, initialize as init_supabase
+from cve_database import cve_conn, is_configured as cve_storage_configured
 from database import conn, initialize_firestore, hydrate_firestore, store as firestore_store
 
 BASE=os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +40,13 @@ def init_db():
         c.execute("CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY,notification_email TEXT,email_enabled INTEGER DEFAULT 0)")
         c.execute("CREATE TABLE IF NOT EXISTS scan_schedules(id INTEGER PRIMARY KEY,user_id INTEGER,target TEXT,frequency TEXT,next_run TEXT,active INTEGER DEFAULT 1,created TEXT,last_run TEXT)")
         c.commit()
-    init_cve_tables()
+    # CVE records live in Supabase; never hydrate them from Firestore.
+    if cve_storage_configured():
+        try:
+            init_cve_tables()
+        except Exception:
+            # A temporary Supabase outage must not block login or scan history.
+            app.logger.exception("NEXGUARD Supabase CVE storage initialization failed")
     hydrate_firestore()
 
 def passhash(pw,salt=None):
@@ -293,17 +299,27 @@ def launch_cve_sync():
 @app.route("/vulnerabilities")
 @login_required
 def vulnerabilities():
+    if not cve_storage_configured():
+        state={"status":"not configured","last_success":None,"message":"Supabase CVE storage is not configured. Add SUPABASE_DB_URL in Render Environment.","next_sync":None}
+        return render_template("vulnerabilities.html",state=state,total=0,counts={},recent=[],api_key_ready=bool(os.environ.get("NVD_API_KEY")),storage_ready=False)
     try:
-        init_supabase(); state=get_cve_state(); total,counts,recent=cve_summary()
+        with cve_conn() as c:
+            state=c.execute("SELECT * FROM cve_sync_state WHERE id=1").fetchone()
+            total=c.execute("SELECT COUNT(*) AS total FROM cve_records").fetchone()["total"]
+            counts={r["severity"]:r["n"] for r in c.execute("SELECT severity,COUNT(*) AS n FROM cve_records GROUP BY severity").fetchall()}
+            recent=c.execute("SELECT cve_id,published,last_modified,description,severity,cvss_score FROM cve_records ORDER BY last_modified DESC LIMIT 30").fetchall()
+        return render_template("vulnerabilities.html",state=state,total=total,counts=counts,recent=recent,api_key_ready=bool(os.environ.get("NVD_API_KEY")),storage_ready=True)
     except Exception as exc:
-        app.logger.warning("CVE storage unavailable: %s",exc)
-        state={"status":"storage_unavailable","message":"Configure SUPABASE_DB_URL to enable CVE intelligence.","last_success":None,"next_sync":None}
-        total,counts,recent=0,{},[]
-    return render_template("vulnerabilities.html",state=state,total=total,counts=counts,recent=recent,api_key_ready=bool(os.environ.get("NVD_API_KEY")))
+        app.logger.warning("NEXGUARD Supabase CVE query failed: %s",str(exc)[:180])
+        state={"status":"database unavailable","last_success":None,"message":"Supabase CVE database is temporarily unavailable. Check SUPABASE_DB_URL and the Supabase project status.","next_sync":None}
+        return render_template("vulnerabilities.html",state=state,total=0,counts={},recent=[],api_key_ready=bool(os.environ.get("NVD_API_KEY")),storage_ready=False)
 
 @app.route("/vulnerabilities/sync",methods=["POST"])
 @login_required
 def vulnerabilities_sync():
+    if not cve_storage_configured():
+        flash("Supabase CVE storage is not configured. Add SUPABASE_DB_URL in Render Environment.","error")
+        return redirect(url_for("vulnerabilities"))
     if launch_cve_sync():
         flash("NVD CVE database sync started in the background.","success")
     else:
@@ -313,11 +329,16 @@ def vulnerabilities_sync():
 @app.route("/api/vulnerabilities/status")
 @login_required
 def vulnerabilities_status():
+    if not cve_storage_configured():
+        return {"status":"not_configured","message":"Set SUPABASE_DB_URL in Render Environment.","last_success":None,"next_sync":None,"total_records":0}, 503
     try:
-        state=get_cve_state(); total,_,_=cve_summary()
-        return {"status":state["status"],"message":state["message"],"last_success":str(state["last_success"]) if state["last_success"] else None,"next_sync":str(state["next_sync"]) if state["next_sync"] else None,"total_records":total}
+        with cve_conn() as c:
+            state=c.execute("SELECT * FROM cve_sync_state WHERE id=1").fetchone()
+            total=c.execute("SELECT COUNT(*) AS total FROM cve_records").fetchone()["total"]
+        return {"status":state["status"],"message":state["message"],"last_success":state["last_success"],"next_sync":state["next_sync"],"total_records":total}
     except Exception as exc:
-        return {"status":"storage_unavailable","message":str(exc)[:250]},503
+        app.logger.warning("NEXGUARD Supabase CVE status unavailable: %s",str(exc)[:180])
+        return {"status":"unavailable","message":"Supabase CVE database is temporarily unavailable.","last_success":None,"next_sync":None,"total_records":0}, 503
 
 @app.route("/settings",methods=["GET","POST"])
 @login_required
@@ -392,9 +413,15 @@ def background_maintenance():
     while True:
         try:
             # NVD incremental update: first run seeds the latest 120 days; then checks daily.
-            cve_state=get_cve_state()
+            cve_state=None
+            if cve_storage_configured():
+                try:
+                    with cve_conn() as c:
+                        cve_state=c.execute("SELECT last_success,status FROM cve_sync_state WHERE id=1").fetchone()
+                except Exception as exc:
+                    app.logger.warning("NEXGUARD Supabase CVE status check failed: %s",str(exc)[:180])
             last_ok=cve_state["last_success"] if cve_state else None
-            due_sync=not last_ok
+            due_sync=cve_storage_configured() and not last_ok
             if last_ok:
                 try: due_sync=(datetime.now(timezone.utc)-datetime.fromisoformat(last_ok.replace("Z","+00:00"))).total_seconds()>=86400
                 except Exception: due_sync=True

@@ -1,24 +1,10 @@
-"""NVD CVE API 2.0 synchronizer backed by Firestore."""
+"""NVD CVE API 2.0 synchronizer backed by Supabase PostgreSQL."""
 import time, json, requests
 from datetime import datetime, timezone, timedelta
-from database import conn, store as firestore_store
-from supabase_cve import initialize as init_supabase, upsert_rows, get_state, set_state, migrate_firestore_collection
+from cve_database import cve_conn, init_cve_tables
 NVD_URL="https://services.nvd.nist.gov/rest/json/cves/2.0"
 PAGE_SIZE=2000
 MAX_WINDOW_DAYS=120
-
-def init_cve_tables():
-    with conn() as c:
-        c.execute("""CREATE TABLE IF NOT EXISTS cve_records(
-            cve_id TEXT PRIMARY KEY, source_identifier TEXT, published TEXT, last_modified TEXT,
-            description TEXT, severity TEXT, cvss_score REAL, cvss_version TEXT,
-            cwe_ids TEXT, affected_products TEXT, references_json TEXT, raw_json TEXT,
-            updated_at TEXT NOT NULL)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS cve_sync_state(
-            id INTEGER PRIMARY KEY CHECK(id=1), last_success TEXT, last_attempt TEXT,
-            status TEXT, message TEXT, total_records INTEGER DEFAULT 0, next_sync TEXT)""")
-        c.execute("INSERT OR IGNORE INTO cve_sync_state(id,status,message,total_records) VALUES(1,'never','Not synced yet',0)")
-        c.commit()
 
 def _extract(item):
     cve=item.get("cve",item); descriptions=cve.get("descriptions") or []
@@ -48,43 +34,45 @@ def _extract(item):
     return (cve.get("id"),cve.get("sourceIdentifier"),cve.get("published"),cve.get("lastModified"),desc,severity or "UNKNOWN",score,version,",".join(sorted(set(cwes)),),json.dumps(sorted(set(products))),json.dumps(refs),json.dumps(cve,ensure_ascii=True),datetime.now(timezone.utc).isoformat())
 
 def sync_nvd(db_path=None,api_key=None,session=None,progress=None):
-    init_cve_tables()
-    init_supabase()
-    now=datetime.now(timezone.utc)
-    set_state(last_attempt=now,status='running',message='Connecting to NVD CVE API')
+    init_cve_tables(); now=datetime.now(timezone.utc)
+    with cve_conn() as c:
+        state=c.execute("SELECT * FROM cve_sync_state WHERE id=1").fetchone(); last=state["last_success"] if state else None
+        c.execute("UPDATE cve_sync_state SET last_attempt=%s,status='running',message='Contacting NVD CVE API',next_sync=%s WHERE id=1",(now.isoformat(),(now+timedelta(hours=24)).isoformat())); c.commit()
+    start=datetime.fromisoformat(last.replace("Z","+00:00"))-timedelta(minutes=5) if last else now-timedelta(days=120)
+    if start.tzinfo is None: start=start.replace(tzinfo=timezone.utc)
+    end=now; headers={"User-Agent":"NEXGUARD-SECURITY/1.0 CVE intelligence sync"}
+    if api_key: headers["apiKey"]=api_key
+    client=session or requests; saved=0
     try:
-        # Copy existing Firestore CVEs once before new NVD sync. Safe to retry.
-        migrated=migrate_firestore_collection(firestore_store.client)
-        state=get_state(); last=state['last_success'] if state else None
-        start=datetime.fromisoformat(last.replace('Z','+00:00'))-timedelta(minutes=5) if last else now-timedelta(days=120)
-        if start.tzinfo is None: start=start.replace(tzinfo=timezone.utc)
-        end=now; headers={'User-Agent':'NEXGUARD-SECURITY/1.0 CVE intelligence sync'}
-        if api_key: headers['apiKey']=api_key
-        client=session or requests; saved=0; cursor=start
+        cursor=start
         while cursor<end:
             window_end=min(cursor+timedelta(days=MAX_WINDOW_DAYS),end)
-            params={'lastModStartDate':cursor.strftime('%Y-%m-%dT%H:%M:%S.000Z'),'lastModEndDate':window_end.strftime('%Y-%m-%dT%H:%M:%S.000Z'),'resultsPerPage':PAGE_SIZE}
+            params={"lastModStartDate":cursor.strftime("%Y-%m-%dT%H:%M:%S.000Z"),"lastModEndDate":window_end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),"resultsPerPage":PAGE_SIZE}
             start_index=0
             while True:
-                params['startIndex']=start_index
+                params["startIndex"]=start_index
                 response=client.get(NVD_URL,params=params,headers=headers,timeout=45)
                 if response.status_code==429 or response.status_code>=500:
                     time.sleep(min(30,2**min(start_index//PAGE_SIZE,4)))
                     response=client.get(NVD_URL,params=params,headers=headers,timeout=45)
-                response.raise_for_status(); payload=response.json(); vulns=payload.get('vulnerabilities',[]) or []
-                rows=[_extract(item) for item in vulns]
-                upsert_rows(rows)
-                saved+=len(rows); total=int(payload.get('totalResults',0))
+                response.raise_for_status(); payload=response.json(); vulns=payload.get("vulnerabilities",[]) or []
+                with cve_conn() as c:
+                    for item in vulns:
+                        row=_extract(item)
+                        c.execute("""INSERT INTO cve_records(cve_id,source_identifier,published,last_modified,description,severity,cvss_score,cvss_version,cwe_ids,affected_products,references_json,raw_json,updated_at)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(cve_id) DO UPDATE SET source_identifier=excluded.source_identifier,published=excluded.published,last_modified=excluded.last_modified,description=excluded.description,severity=excluded.severity,cvss_score=excluded.cvss_score,cvss_version=excluded.cvss_version,cwe_ids=excluded.cwe_ids,affected_products=excluded.affected_products,references_json=excluded.references_json,raw_json=excluded.raw_json,updated_at=excluded.updated_at""",row)
+                    c.commit()
+                saved+=len(vulns); total=int(payload.get("totalResults",0))
                 if progress: progress(saved,total)
                 start_index+=len(vulns)
                 if not vulns or start_index>=total: break
                 time.sleep(0.7 if api_key else 6.2)
             cursor=window_end
-        with __import__('supabase_cve').connection() as c:
-            with c.cursor() as cur: cur.execute('SELECT COUNT(*) FROM cve_records'); count=cur.fetchone()[0]
-        set_state(last_success=now,status='completed',message=f'Sync complete. {saved} records received/updated; {migrated} legacy records migrated.',total_records=count,next_sync=now+timedelta(hours=24))
-        return {'status':'completed','received':saved,'migrated':migrated,'total_records':count}
+        with cve_conn() as c:
+            count=c.execute("SELECT COUNT(*) AS total FROM cve_records").fetchone()["total"]
+            c.execute("UPDATE cve_sync_state SET last_success=%s,status='completed',message=%s,total_records=%s,next_sync=%s WHERE id=1",(now.isoformat(),f"Sync complete. {saved} records received or updated.",count,(now+timedelta(hours=24)).isoformat())); c.commit()
+        return {"status":"completed","received":saved,"total_records":count}
     except Exception as exc:
-        try: set_state(status='error',message=str(exc)[:500],next_sync=now+timedelta(hours=6))
-        except Exception: pass
+        with cve_conn() as c:
+            c.execute("UPDATE cve_sync_state SET status='error',message=%s,next_sync=%s WHERE id=1",(str(exc)[:500],(now+timedelta(hours=6)).isoformat())); c.commit()
         raise

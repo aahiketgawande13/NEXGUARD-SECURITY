@@ -16,7 +16,7 @@
   <p>{{state.message or 'Waiting for the first synchronization.'}}</p>
   <p class="hint">First run imports recent CVE updates from the last 120 days. Later runs fetch changed records incrementally. Existing CVE IDs are updated instead of duplicated.</p>
   {% if not api_key_ready %}<p class="hint">NVD_API_KEY is not configured. Sync still works without a key, but NVD may apply stricter request limits. Add an API key in Render Environment for smoother updates.</p>{% else %}<p class="hint">NVD API key detected in server configuration.</p>{% endif %}
-  <form method="post" action="/vulnerabilities/sync"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="btn">Sync now ↻</button></form>
+  {% if storage_ready %}<form method="post" action="/vulnerabilities/sync"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="btn">Sync now ↻</button></form>{% else %}<p class="hint">Configure SUPABASE_DB_URL to enable CVE storage and synchronization. Firebase application data is unaffected.</p>{% endif %}
   <p class="hint">Next scheduled check: {{state.next_sync or 'After initial sync'}} (UTC)</p>
 </section>
 <section class="panel">
