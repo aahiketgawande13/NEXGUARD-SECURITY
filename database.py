@@ -11,8 +11,7 @@ from contextlib import AbstractContextManager
 TABLE_KEYS = {
     "users": "id", "scans": "id", "scan_jobs": "id",
     "finding_reviews": "id", "user_settings": "user_id",
-    "scan_schedules": "id", "cve_records": "cve_id",
-    "cve_sync_state": "id",
+    "scan_schedules": "id",
 }
 
 class FirestoreNotConfigured(RuntimeError):

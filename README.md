@@ -1,12 +1,12 @@
 # NEXGUARD SECURITY 1.0 — Advanced Web & Network Security Assessment
 
-NEXGUARD SECURITY 1.0 is a Flask-based web security assessment application. This Firebase edition uses **Cloud Firestore as the durable database**. A process-local SQLite `:memory:` cache preserves the existing SQL query layer; no SQLite database file or Render persistent disk is required. This package is intended for a fresh deployment.
+NEXGUARD SECURITY 1.0 is a Flask-based web security assessment application. This edition uses **Cloud Firestore for application/user data** and **Supabase PostgreSQL for CVE intelligence**. A process-local SQLite `:memory:` cache preserves the existing SQL query layer; no SQLite database file or Render persistent disk is required. This package is intended for a fresh deployment.
 
 ## Product identity
 
 - Website / product name: **NEXGUARD SECURITY**
 - Public version: **1.0**
-- Durable collections: `users`, `scans`, `scan_jobs`, `finding_reviews`, `user_settings`, `scan_schedules`, `cve_records`, and `cve_sync_state` in Cloud Firestore.
+- Durable Firestore collections: `users`, `scans`, `scan_jobs`, `finding_reviews`, `user_settings`, and `scan_schedules`. CVE intelligence records and sync state are stored separately in Supabase PostgreSQL.
 
 ## In-app operator guide
 
@@ -123,12 +123,21 @@ Run this in the folder containing the downloaded JSON (replace its filename if n
 
 Copy the full single-line output. Do not paste it into source code or commit it.
 
-### 3. Upload to GitHub
+
+### 3. Configure Supabase CVE storage
+1. Create a Supabase project and open **Project Settings → Database → Connection string → URI**.
+2. Copy the PostgreSQL URI. Replace `[YOUR-DATABASE-PASSWORD]` locally with your database password; do not share the completed URI or commit it to GitHub.
+3. In Render → Environment, add `SUPABASE_DB_URL` with the full PostgreSQL URI. The app enforces TLS (`sslmode=require`).
+4. `SUPABASE_URL` is not needed by this backend integration; the PostgreSQL connection URI is the required setting.
+5. On the first successful CVE sync, the app creates `cve_records` and `cve_sync_state` in Supabase and performs a one-time, idempotent copy of legacy `cve_records` from the existing Firestore collection. Do not delete the old Firestore collection until you verify the record count in Supabase.
+6. After confirming the migration, you may leave the old Firestore CVE collection as a temporary backup. The application no longer hydrates it into memory or writes new CVE rows to Firestore.
+
+### 4. Upload to GitHub
 1. Create a repository, for example `NEXGUARD-SECURITY`.
 2. Upload the contents of this project folder to the repository root (so `app.py` and `render.yaml` are at the root).
 3. Confirm the service-account JSON file is NOT in the repository.
 
-### 4. Deploy on Render
+### 5. Deploy on Render
 1. Open Render → **New → Blueprint** and connect the GitHub repository.
 2. Render reads `render.yaml`. The service is configured as Free and uses one Gunicorn worker; do not increase workers or instances because the in-memory SQL cache is process-local.
 3. In the Render service → **Environment**, add:
@@ -197,3 +206,11 @@ Configure secrets in Render Environment, not in source code. Email and AI featur
 
 ### Automatic CVE database updates
 NEXGUARD stores recent NVD CVE records locally and updates them automatically every 24 hours. See `UPGRADE_NOTES.md` for first-sync scope and the optional `NVD_API_KEY` setting. The initial seed covers the latest 120 days; it is not a complete historical CVE archive.
+
+
+## CVE storage architecture
+- Firebase remains the durable store for accounts, scan results, jobs, schedules, settings and finding reviews.
+- CVE records and sync metadata are stored in Supabase PostgreSQL, not Firestore. The Firestore adapter excludes CVE tables from startup hydration and write mirroring.
+- NVD sync uses PostgreSQL upserts and skips unchanged rows based on `last_modified` and `raw_json`.
+- Existing Firestore `cve_records` are copied once to Supabase on first successful CVE sync. The migration is idempotent and marks completion only after the copy succeeds.
+- The Supabase project must have sufficient free storage for the CVE dataset. Supabase Free database storage is limited; monitor usage and avoid assuming the entire historical NVD archive fits.

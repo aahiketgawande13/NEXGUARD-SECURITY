@@ -15,6 +15,7 @@ import requests
 from scanner import scan_site, normalize_target, ScanError
 from integrations import tool_status
 from cve_sync import init_cve_tables, sync_nvd
+from supabase_cve import summary as cve_summary, get_state as get_cve_state, initialize as init_supabase
 from database import conn, initialize_firestore, hydrate_firestore, store as firestore_store
 
 BASE=os.path.dirname(os.path.abspath(__file__))
@@ -292,11 +293,12 @@ def launch_cve_sync():
 @app.route("/vulnerabilities")
 @login_required
 def vulnerabilities():
-    with conn() as c:
-        state=c.execute("SELECT * FROM cve_sync_state WHERE id=1").fetchone()
-        total=c.execute("SELECT COUNT(*) FROM cve_records").fetchone()[0]
-        counts={r["severity"]:r["n"] for r in c.execute("SELECT severity,COUNT(*) n FROM cve_records GROUP BY severity")}
-        recent=c.execute("SELECT cve_id,published,last_modified,description,severity,cvss_score FROM cve_records ORDER BY last_modified DESC LIMIT 30").fetchall()
+    try:
+        init_supabase(); state=get_cve_state(); total,counts,recent=cve_summary()
+    except Exception as exc:
+        app.logger.warning("CVE storage unavailable: %s",exc)
+        state={"status":"storage_unavailable","message":"Configure SUPABASE_DB_URL to enable CVE intelligence.","last_success":None,"next_sync":None}
+        total,counts,recent=0,{},[]
     return render_template("vulnerabilities.html",state=state,total=total,counts=counts,recent=recent,api_key_ready=bool(os.environ.get("NVD_API_KEY")))
 
 @app.route("/vulnerabilities/sync",methods=["POST"])
@@ -311,10 +313,11 @@ def vulnerabilities_sync():
 @app.route("/api/vulnerabilities/status")
 @login_required
 def vulnerabilities_status():
-    with conn() as c:
-        state=c.execute("SELECT * FROM cve_sync_state WHERE id=1").fetchone()
-        total=c.execute("SELECT COUNT(*) FROM cve_records").fetchone()[0]
-    return {"status":state["status"],"message":state["message"],"last_success":state["last_success"],"next_sync":state["next_sync"],"total_records":total}
+    try:
+        state=get_cve_state(); total,_,_=cve_summary()
+        return {"status":state["status"],"message":state["message"],"last_success":str(state["last_success"]) if state["last_success"] else None,"next_sync":str(state["next_sync"]) if state["next_sync"] else None,"total_records":total}
+    except Exception as exc:
+        return {"status":"storage_unavailable","message":str(exc)[:250]},503
 
 @app.route("/settings",methods=["GET","POST"])
 @login_required
@@ -389,8 +392,7 @@ def background_maintenance():
     while True:
         try:
             # NVD incremental update: first run seeds the latest 120 days; then checks daily.
-            with conn() as c:
-                cve_state=c.execute("SELECT last_success,status FROM cve_sync_state WHERE id=1").fetchone()
+            cve_state=get_cve_state()
             last_ok=cve_state["last_success"] if cve_state else None
             due_sync=not last_ok
             if last_ok:
